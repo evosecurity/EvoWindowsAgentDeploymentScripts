@@ -470,6 +470,31 @@ function GetBaseUrlAndInfoUrl {
     return $BaseUrl, $LatestInfoUrl
 }
 
+# The PROCESSOR_ARCHITECTURE environment variable describes the current process, not
+# the machine: x64 PowerShell emulated on ARM64 reports AMD64, and 32-bit PowerShell
+# on x64 reports x86. The machine-wide value in the registry is the native architecture.
+function GetNativeProcessorArchitecture {
+    [CmdletBinding()]
+    param()
+
+    try {
+        $arch = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' `
+            -Name 'PROCESSOR_ARCHITECTURE' -ErrorAction Stop).PROCESSOR_ARCHITECTURE
+        if ($arch) {
+            Write-Verbose "Native processor architecture from registry: $arch"
+            return $arch
+        }
+    }
+    catch {
+        Write-Verbose "Could not read processor architecture from registry: $_"
+    }
+
+    # Fallback: under WOW64, PROCESSOR_ARCHITEW6432 holds the native architecture
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    Write-Verbose "Native processor architecture from environment: $arch"
+    return $arch
+}
+
 function GetLatestInfo {
     [CmdletBinding()]
     param(
@@ -478,10 +503,11 @@ function GetLatestInfo {
 
     Write-Verbose "LatestInfoUrl: $LatestInfoUrl"
     $rawInfo = Invoke-RestMethod -uri $LatestInfoUrl -UseBasicParsing -Headers @{"Cache-Control"="no-cache"}
-    Write-Verbose "Processor Architecture: $env:PROCESSOR_ARCHITECTURE"
+    $processorArchitecture = GetNativeProcessorArchitecture
+    Write-Verbose "Process architecture: $env:PROCESSOR_ARCHITECTURE, native architecture: $processorArchitecture"
     Write-Verbose "RawInfo: $rawInfo"
 
-    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    if ($processorArchitecture -eq 'ARM64') {
         Write-Verbose "ARM64 architecture detected"
         $latestInfo = [PSCustomObject] @{
             version = $rawInfo.version
@@ -489,7 +515,7 @@ function GetLatestInfo {
             name = $rawInfo.architectures.arm64.name
         }
     }
-    elseif ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') {
+    elseif ($processorArchitecture -eq 'AMD64') {
         Write-Verbose "x64 architecture detected"
         $latestInfo = [PSCustomObject] @{
             version = $rawInfo.version
@@ -498,7 +524,7 @@ function GetLatestInfo {
         }
     }
     else {
-        throw "Unsupported architecture: $env:PROCESSOR_ARCHITECTURE"
+        throw "Unsupported architecture: $processorArchitecture"
     }
 
     Write-Verbose "LatestInfo: $latestInfo"
