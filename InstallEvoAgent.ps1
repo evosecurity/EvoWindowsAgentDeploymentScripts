@@ -954,13 +954,12 @@ function InstallMsi {
         $argString += " /log `"$LogFileName`""
     }
 
+    # MakeMsiExecArgs already quotes each value as KEY="value", which is the form msiexec expects.
+    # Don't wrap or backslash-escape it again: msiexec doesn't treat \" as an escape, so "KEY=\"a b\""
+    # splits into stray tokens and msiexec shows its usage dialog, which hangs a silent install (AG-1252).
     if ($MsiParameters) {
         foreach ($param in $MsiParameters) {
-            if ($null -ne $param -and $param -match '\s') {
-                $escaped = $param -replace '"', '\"'
-                $argString += " `"$escaped`""
-            }
-            elseif ($null -ne $param) {
+            if ($null -ne $param) {
                 $argString += " $param"
             }
         }
@@ -1129,12 +1128,9 @@ function DoRemoveAgent()
 
     if ($TamperUninstallPassword) {
         $msiPropertyArgs = MakeMsiExecArgs @{ TAMPER_UNINSTALL_PASSWORD = $TamperUninstallPassword.Trim() }
+        # Already KEY="value"; see InstallMsi for why it must not be wrapped again.
         foreach ($param in $msiPropertyArgs) {
-            if ($null -ne $param -and $param -match '\s') {
-                $escaped = $param -replace '"', '\"'
-                $argString += " `"$escaped`""
-            }
-            elseif ($null -ne $param) {
+            if ($null -ne $param) {
                 $argString += " $param"
             }
         }
