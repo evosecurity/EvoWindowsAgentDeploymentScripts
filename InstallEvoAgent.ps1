@@ -923,7 +923,11 @@ function MakeMsiExecArgs {
             if ($key -notin @("MSIPath", "InstallerPath", "EXEPath")) {
                 $value = $ParamMap[$key]
                 if (-not [string]::IsNullOrEmpty($value)) {
-                    $msiArgs += "$key=`"$value`""
+                    # msiexec reads "" inside a quoted value as one literal quote. Without this, a value
+                    # containing " (e.g. a tamper password) ends the quoting early and the rest becomes
+                    # extra msiexec arguments.
+                    $escapedValue = ([string]$value) -replace '"', '""'
+                    $msiArgs += "$key=`"$escapedValue`""
                 }
             }
         }
@@ -954,13 +958,12 @@ function InstallMsi {
         $argString += " /log `"$LogFileName`""
     }
 
+    # MakeMsiExecArgs already quotes each value as KEY="value", which is the form msiexec expects.
+    # Don't wrap or backslash-escape it again: msiexec doesn't treat \" as an escape, so "KEY=\"a b\""
+    # splits into stray tokens and msiexec shows its usage dialog, which hangs a silent install (AG-1252).
     if ($MsiParameters) {
         foreach ($param in $MsiParameters) {
-            if ($null -ne $param -and $param -match '\s') {
-                $escaped = $param -replace '"', '\"'
-                $argString += " `"$escaped`""
-            }
-            elseif ($null -ne $param) {
+            if ($null -ne $param) {
                 $argString += " $param"
             }
         }
@@ -993,7 +996,20 @@ function InstallExe {
 
     if ($InstallerParameters) {
         foreach ($param in $InstallerParameters) {
-            $cleanParam = $param -replace '="([^"]*)"$', '=$1'
+            # MakeMsiExecArgs gives KEY="value" with any " in the value doubled for msiexec.
+            # Unwrap it to KEY=value for the bootstrapper's own command line.
+            $cleanParam = $param
+            if ($param -match '^([^=]+)="(.*)"$') {
+                $paramKey = $Matches[1]
+                $paramValue = $Matches[2] -replace '""', '"'
+                if ($paramValue.Contains('"')) {
+                    # How the Advanced Installer bootstrapper relays an embedded quote to msiexec isn't
+                    # verified, so refuse rather than risk a mangled command line. Don't echo the value:
+                    # it may be a secret.
+                    throw "The value for $paramKey contains a double quote (`"), which can't be passed through the EXE installer. Use the MSI installer (-MSIPath) instead."
+                }
+                $cleanParam = "$paramKey=$paramValue"
+            }
             if ($cleanParam -match '\s') {
                 $argString += " `"$cleanParam`""
             }
@@ -1129,12 +1145,9 @@ function DoRemoveAgent()
 
     if ($TamperUninstallPassword) {
         $msiPropertyArgs = MakeMsiExecArgs @{ TAMPER_UNINSTALL_PASSWORD = $TamperUninstallPassword.Trim() }
+        # Already KEY="value"; see InstallMsi for why it must not be wrapped again.
         foreach ($param in $msiPropertyArgs) {
-            if ($null -ne $param -and $param -match '\s') {
-                $escaped = $param -replace '"', '\"'
-                $argString += " `"$escaped`""
-            }
-            elseif ($null -ne $param) {
+            if ($null -ne $param) {
                 $argString += " $param"
             }
         }
@@ -1495,7 +1508,12 @@ if (-not $ParamMap.MSIPath -and -not $ParamMap.InstallerPath) { ### we have to d
 try {
     $DebugFlag = if ($PSCmdlet.MyInvocation.BoundParameters["Debug"].IsPresent) {$true} else {$false}
     Write-Output "Installer path: $ResolvedInstallerFile"
-    Write-Output "InstallerParams: $(@($InstallerParams) | Where-Object {$DebugFlag -or (-not $_.StartsWith('APIKEY') -and -not $_.StartsWith('SECRET'))} )"
+    # RMMs keep this output where anyone with device access can read it (AG-1252): leave out APIKEY/SECRET
+    # and mask the deployment token. -Debug is a dry run (it quits below) and still shows everything.
+    $DisplayParams = @($InstallerParams) |
+        Where-Object { $DebugFlag -or (-not $_.StartsWith('APIKEY') -and -not $_.StartsWith('SECRET')) } |
+        ForEach-Object { if (-not $DebugFlag -and $_.StartsWith('DEPLOYMENT_TOKEN_VALUE=')) { 'DEPLOYMENT_TOKEN_VALUE="****"' } else { $_ } }
+    Write-Output "InstallerParams: $DisplayParams"
 
     if ($DebugFlag) {
         return "Quitting because Debug flag was used"
