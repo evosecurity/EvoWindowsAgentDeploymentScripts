@@ -923,7 +923,11 @@ function MakeMsiExecArgs {
             if ($key -notin @("MSIPath", "InstallerPath", "EXEPath")) {
                 $value = $ParamMap[$key]
                 if (-not [string]::IsNullOrEmpty($value)) {
-                    $msiArgs += "$key=`"$value`""
+                    # msiexec reads "" inside a quoted value as one literal quote. Without this, a value
+                    # containing " (e.g. a tamper password) ends the quoting early and the rest becomes
+                    # extra msiexec arguments.
+                    $escapedValue = ([string]$value) -replace '"', '""'
+                    $msiArgs += "$key=`"$escapedValue`""
                 }
             }
         }
@@ -992,7 +996,20 @@ function InstallExe {
 
     if ($InstallerParameters) {
         foreach ($param in $InstallerParameters) {
-            $cleanParam = $param -replace '="([^"]*)"$', '=$1'
+            # MakeMsiExecArgs gives KEY="value" with any " in the value doubled for msiexec.
+            # Unwrap it to KEY=value for the bootstrapper's own command line.
+            $cleanParam = $param
+            if ($param -match '^([^=]+)="(.*)"$') {
+                $paramKey = $Matches[1]
+                $paramValue = $Matches[2] -replace '""', '"'
+                if ($paramValue.Contains('"')) {
+                    # How the Advanced Installer bootstrapper relays an embedded quote to msiexec isn't
+                    # verified, so refuse rather than risk a mangled command line. Don't echo the value:
+                    # it may be a secret.
+                    throw "The value for $paramKey contains a double quote (`"), which can't be passed through the EXE installer. Use the MSI installer (-MSIPath) instead."
+                }
+                $cleanParam = "$paramKey=$paramValue"
+            }
             if ($cleanParam -match '\s') {
                 $argString += " `"$cleanParam`""
             }
