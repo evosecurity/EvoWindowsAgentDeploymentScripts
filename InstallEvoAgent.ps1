@@ -1508,7 +1508,12 @@ if (-not $ParamMap.MSIPath -and -not $ParamMap.InstallerPath) { ### we have to d
 try {
     $DebugFlag = if ($PSCmdlet.MyInvocation.BoundParameters["Debug"].IsPresent) {$true} else {$false}
     Write-Output "Installer path: $ResolvedInstallerFile"
-    Write-Output "InstallerParams: $(@($InstallerParams) | Where-Object {$DebugFlag -or (-not $_.StartsWith('APIKEY') -and -not $_.StartsWith('SECRET'))} )"
+    # RMMs keep this output where anyone with device access can read it (AG-1252): leave out APIKEY/SECRET
+    # and mask the deployment token. -Debug is a dry run (it quits below) and still shows everything.
+    $DisplayParams = @($InstallerParams) |
+        Where-Object { $DebugFlag -or (-not $_.StartsWith('APIKEY') -and -not $_.StartsWith('SECRET')) } |
+        ForEach-Object { if (-not $DebugFlag -and $_.StartsWith('DEPLOYMENT_TOKEN_VALUE=')) { 'DEPLOYMENT_TOKEN_VALUE="****"' } else { $_ } }
+    Write-Output "InstallerParams: $DisplayParams"
 
     if ($DebugFlag) {
         return "Quitting because Debug flag was used"
